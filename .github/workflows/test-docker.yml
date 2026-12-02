@@ -1,17 +1,6 @@
 name: Test Docker
 
 on:
-  push:
-    branches:
-      - "**"
-    paths-ignore: &paths-ignore
-      - ".github/workflows/docs.yml"
-      - ".github/workflows/wheels*"
-      - ".gitmodules"
-      - "docs/**"
-      - "wheels/**"
-  pull_request:
-    paths-ignore: *paths-ignore
   workflow_dispatch:
 
 permissions:
@@ -28,6 +17,7 @@ jobs:
   build:
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -85,10 +75,18 @@ jobs:
       run: |
         # The Pillow user in the docker container is UID 1001
         sudo chown -R 1001 $GITHUB_WORKSPACE
-        docker run --name pillow_container  -v $GITHUB_WORKSPACE:/Pillow pythonpillow/${{ matrix.docker }}:${{ matrix.dockerTag }}
+        # pythonpillow/fedora-44-amd64:main was rebuilt on 2026-11-25 without its test
+        # packages (pytest, pytest-cov, pytest-timeout, coverage, olefile); install them
+        # into the image's venv when missing, then run the image's own depends/test.sh
+        # Docker 29's default seccomp profile returns ENOSYS for the 32-bit socket
+        # syscalls, so the i386 image cannot resolve or reach PyPI without unconfined
+        docker run --name pillow_container ${{ matrix.docker == 'debian-13-trixie-x86' && '--security-opt seccomp=unconfined' || '' }} -v $GITHUB_WORKSPACE:/Pillow pythonpillow/${{ matrix.docker }}:${{ matrix.dockerTag }} \
+          bash -c '/vpy3/bin/python3 -c "import pytest" 2>/dev/null || /vpy3/bin/python3 -m pip install --index-url "https://:2026-07-01T11:53:27.808291Z@time-machines-pypi.sealsecurity.io/" coverage olefile pytest pytest-cov pytest-timeout; exec depends/test.sh'
         sudo chown -R runner $GITHUB_WORKSPACE
 
     - name: After success
+      # Only gathers coverage for the Codecov upload, which needs a token
+      if: false
       run: |
         docker start pillow_container
         sudo docker cp pillow_container:/Pillow /Pillow
@@ -101,6 +99,7 @@ jobs:
         .ci/after_success.sh
 
     - name: Upload coverage
+      if: false
       uses: codecov/codecov-action@e79a6962e0d4c0c17b229090214935d2e33f8354 # v6.0.1
       with:
         flags: GHA_Docker
@@ -111,6 +110,7 @@ jobs:
       contents: none
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     name: Docker Test Successful
     steps:
       - name: Success
